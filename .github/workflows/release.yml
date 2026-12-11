@@ -29,6 +29,9 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Test page
+        run: node --test tests/*.test.mjs
+
       - name: Build component
         run: |
           cargo build --locked --release --target wasm32-wasip2

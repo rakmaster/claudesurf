@@ -770,13 +770,39 @@
 
   // ---------- @ mentions ----------
   const picker = $("mentions");
-  const picked = new Map();      // "@token" in the text -> [{ kind, path, line, name }], one per pick
-  // Two symbols can share a name (Foo in a.rs and in b.rs): each pick is kept.
+  // mentions:begin (tested by tests/mentions.test.mjs)
+  const picked = new Map();      // "@token" in the text -> [{ kind, path, line, name }], oldest pick first
+  // How many times the @token stands in the text as a word.
+  function countToken(text, token) {
+    const re = new RegExp("(^|\\s)" + token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s,.;:!?)])", "g");
+    return (text.match(re) || []).length;
+  }
+  // Two symbols can share a name (Foo in a.rs and in b.rs): each pick is kept,
+  // and picking a location again makes it the latest.
   function addPicked(token, m) {
-    const list = picked.get(token) || [];
-    if (!list.some((o) => o.kind === m.kind && o.path === m.path && o.line === m.line)) list.push(m);
+    const list = (picked.get(token) || []).filter((o) => !(o.kind === m.kind && o.path === m.path && o.line === m.line));
+    list.push(m);
     picked.set(token, list);
   }
+  // Keeps the picks in step with the text: a token typed n times keeps its n
+  // latest picks, so a deleted or replaced mention is not sent.
+  function prunePicked(text) {
+    picked.forEach((list, token) => {
+      const n = countToken(text, token);
+      if (!n) picked.delete(token);
+      else if (list.length > n) picked.set(token, list.slice(-n));
+    });
+  }
+  // The picked mentions whose @token is still in the text.
+  function mentionsIn(text) {
+    const out = [];
+    picked.forEach((list, token) => {
+      const n = countToken(text, token);
+      if (n) out.push(...list.slice(-n));
+    });
+    return out;
+  }
+  // mentions:end
   let mOpen = false, mStart = -1, mItems = [], mSel = 0, mSeq = 0, mTimer = 0, mSlash = false;
   // Slash commands: names Claude Code reports, the project's command files, and
   // descriptions for common built-ins (Claude Code only lists names).
@@ -890,16 +916,8 @@
     const caret = mStart + insert.length;
     input.setSelectionRange(caret, caret);
     addPicked(token, { kind: it.kind, path: it.path, line: it.line || 0, name: it.name || "" });
+    prunePicked(input.value);
     closePicker(); autosize(); update(); input.focus();
-  }
-  // The picked mentions whose @token is still in the text.
-  function mentionsIn(text) {
-    const out = [];
-    picked.forEach((list, token) => {
-      const re = new RegExp("(^|\\s)" + token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s,.;:!?)])");
-      if (re.test(text)) out.push(...list);
-    });
-    return out;
   }
 
   // ---------- checkpoints ----------
@@ -1349,7 +1367,7 @@
 
   // ---------- UI events ----------
   function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + "px"; }
-  input.addEventListener("input", () => { autosize(); update(); checkMention(); });
+  input.addEventListener("input", () => { prunePicked(input.value); autosize(); update(); checkMention(); });
   input.addEventListener("click", checkMention);
   input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) closePicker(); }, 100));
   input.addEventListener("keydown", (e) => {
