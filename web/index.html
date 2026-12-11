@@ -456,7 +456,7 @@
     const s = el("div", "suggest");
     ["Explain the open file", "Find possible bugs in my selection", "Write tests for the open file", "Summarize this project's structure"].forEach((t) => {
       const b = el("button", null, esc(t));
-      b.onclick = () => { input.value = t; update(); input.focus(); };
+      b.onclick = () => { input.value = t; setPicks([]); update(); input.focus(); };
       s.appendChild(b);
     });
     e.appendChild(s);
@@ -771,38 +771,68 @@
   // ---------- @ mentions ----------
   const picker = $("mentions");
   // mentions:begin (tested by tests/mentions.test.mjs)
-  const picked = new Map();      // "@token" in the text -> [{ kind, path, line, name }], oldest pick first
-  // How many times the @token stands in the text as a word.
-  function countToken(text, token) {
-    const re = new RegExp("(^|\\s)" + token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s,.;:!?)])", "g");
-    return (text.match(re) || []).length;
+  // Each pick is bound to where its @token stands in the text:
+  // { start, token, m: { kind, path, line, name } }. Edits move the picks after
+  // them and drop the ones they touch, so a deleted mention is never sent, and
+  // two picks of the same name (Foo in a.rs and in b.rs) each keep their own.
+  const MENTION_END = /[\s,.;:!?)]/;
+  // Whether the pick's @token still stands at its place, as a whole word.
+  function pickHolds(text, k) {
+    const end = k.start + k.token.length;
+    return text.slice(k.start, end) === k.token
+      && (k.start === 0 || /\s/.test(text[k.start - 1]))
+      && (end === text.length || MENTION_END.test(text[end]));
   }
-  // Two symbols can share a name (Foo in a.rs and in b.rs): each pick is kept,
-  // and picking a location again makes it the latest.
-  function addPicked(token, m) {
-    const list = (picked.get(token) || []).filter((o) => !(o.kind === m.kind && o.path === m.path && o.line === m.line));
-    list.push(m);
-    picked.set(token, list);
+  // The changed part of an edit from `a` to `b`: a[p, ea) became b[p, eb).
+  // With the caret after the edit, that is where the edit happened (typing,
+  // pasting and deleting leave it at the end of the change). Without one that
+  // fits, the change is placed both as early and as late as it could be.
+  function editSpans(a, b, caret) {
+    if (caret != null) {
+      const s = b.length - caret;
+      if (s >= 0 && s <= a.length && a.slice(a.length - s) === b.slice(caret)) {
+        let p = 0;
+        const lim = Math.min(caret, a.length - s);
+        while (p < lim && a[p] === b[p]) p++;
+        return [{ p, ea: a.length - s, eb: caret }];
+      }
+    }
+    let p = 0, s = 0;
+    while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    const early = { p, ea: a.length - s, eb: b.length - s };
+    p = 0; s = 0;
+    while (s < a.length && s < b.length && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    while (p < a.length - s && p < b.length - s && a[p] === b[p]) p++;
+    return [early, { p, ea: a.length - s, eb: b.length - s }];
   }
-  // Keeps the picks in step with the text: a token typed n times keeps its n
-  // latest picks, so a deleted or replaced mention is not sent.
-  function prunePicked(text) {
-    picked.forEach((list, token) => {
-      const n = countToken(text, token);
-      if (!n) picked.delete(token);
-      else if (list.length > n) picked.set(token, list.slice(-n));
-    });
-  }
-  // The picked mentions whose @token is still in the text.
-  function mentionsIn(text) {
+  // The picks after an edit from `a` to `b`. A pick is kept only where every
+  // reading of the edit agrees it was untouched; otherwise it must be picked again.
+  function syncPicks(picks, a, b, caret) {
+    if (a === b) return picks.filter((k) => pickHolds(b, k));
+    const spans = editSpans(a, b, caret);
     const out = [];
-    picked.forEach((list, token) => {
-      const n = countToken(text, token);
-      if (n) out.push(...list.slice(-n));
+    for (const k of picks) {
+      const end = k.start + k.token.length;
+      const starts = spans.map((sp) => end <= sp.p ? k.start : k.start >= sp.ea ? k.start + sp.eb - sp.ea : -1);
+      if (starts[0] < 0 || starts.some((x) => x !== starts[0])) continue;
+      const moved = { ...k, start: starts[0] };
+      if (pickHolds(b, moved)) out.push(moved);
+    }
+    return out;
+  }
+  // The mentions to send: each pick still in place, in text order, a location once.
+  function mentionsIn(text, picks) {
+    const out = [];
+    picks.filter((k) => pickHolds(text, k)).sort((x, y) => x.start - y.start).forEach(({ m }) => {
+      if (!out.some((o) => o.kind === m.kind && o.path === m.path && o.line === m.line)) out.push(m);
     });
     return out;
   }
   // mentions:end
+  let picks = [], pickText = "";  // the picks, and the text they were last placed in
+  function notePicks() { picks = syncPicks(picks, pickText, input.value, input.selectionEnd); pickText = input.value; }
+  function setPicks(list) { picks = list; pickText = input.value; }
   let mOpen = false, mStart = -1, mItems = [], mSel = 0, mSeq = 0, mTimer = 0, mSlash = false;
   // Slash commands: names Claude Code reports, the project's command files, and
   // descriptions for common built-ins (Claude Code only lists names).
@@ -905,6 +935,7 @@
       const insert = "/" + it.name + (/^\s/.test(after) ? "" : " ");
       input.value = insert + after;
       input.setSelectionRange(insert.length, insert.length);
+      notePicks();
       closePicker(); autosize(); update(); input.focus();
       return;
     }
@@ -915,8 +946,8 @@
     input.value = v.slice(0, mStart) + insert + after;
     const caret = mStart + insert.length;
     input.setSelectionRange(caret, caret);
-    addPicked(token, { kind: it.kind, path: it.path, line: it.line || 0, name: it.name || "" });
-    prunePicked(input.value);
+    notePicks();
+    picks.push({ start: mStart, token, m: { kind: it.kind, path: it.path, line: it.line || 0, name: it.name || "" } });
     closePicker(); autosize(); update(); input.focus();
   }
 
@@ -1090,8 +1121,12 @@
       note("These images are too large to send together. Remove one and send again.", "warn");
       return null;
     }
-    const msg = { text, images, mentions: mentionsIn(text), ctx: ctxOn };
-    input.value = ""; autosize(); closePicker(); picked.clear();
+    // The picks, placed in the trimmed text (kept with a queued message for editing it).
+    notePicks();
+    const lead = input.value.length - input.value.trimStart().length;
+    const kept = picks.map((k) => ({ ...k, start: k.start - lead })).filter((k) => k.start >= 0 && k.start + k.token.length <= text.length);
+    const msg = { text, images, mentions: mentionsIn(text, kept), picks: kept, ctx: ctxOn };
+    input.value = ""; autosize(); closePicker(); setPicks([]);
     attached.length = 0; renderImages();
     return msg;
   }
@@ -1139,7 +1174,7 @@
         if (input.value.trim() || attached.length) { note("Send or clear the message box first, then edit the queued message.", "warn"); return; }
         queue.splice(i, 1);
         input.value = q.text; attached.push(...q.images.map((im) => ({ pending: false, ...im })));
-        q.mentions.forEach((m) => addPicked(tokenOf(m), m));
+        setPicks(q.picks || []);
         renderImages(); renderQueue(); autosize(); update(); input.focus();
       };
       row.appendChild(t);
@@ -1287,7 +1322,7 @@
 
   // Shows a chat's saved transcript in the log.
   function loadTranscript(transcript) {
-    log.innerHTML = ""; tools.clear(); prompts.clear(); picked.clear(); current = null; $("footR").textContent = "";
+    log.innerHTML = ""; tools.clear(); prompts.clear(); setPicks([]); current = null; $("footR").textContent = "";
     if (transcript && transcript.length) { transcript.forEach((e) => apply(e, true)); endText(); scroll(true); }
     else showEmpty();
   }
@@ -1367,7 +1402,7 @@
 
   // ---------- UI events ----------
   function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + "px"; }
-  input.addEventListener("input", () => { prunePicked(input.value); autosize(); update(); checkMention(); });
+  input.addEventListener("input", () => { notePicks(); autosize(); update(); checkMention(); });
   input.addEventListener("click", checkMention);
   input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) closePicker(); }, 100));
   input.addEventListener("keydown", (e) => {
