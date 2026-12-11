@@ -770,7 +770,13 @@
 
   // ---------- @ mentions ----------
   const picker = $("mentions");
-  const picked = new Map();      // "@token" in the text -> { kind, path, line, name }
+  const picked = new Map();      // "@token" in the text -> [{ kind, path, line, name }], one per pick
+  // Two symbols can share a name (Foo in a.rs and in b.rs): each pick is kept.
+  function addPicked(token, m) {
+    const list = picked.get(token) || [];
+    if (!list.some((o) => o.kind === m.kind && o.path === m.path && o.line === m.line)) list.push(m);
+    picked.set(token, list);
+  }
   let mOpen = false, mStart = -1, mItems = [], mSel = 0, mSeq = 0, mTimer = 0, mSlash = false;
   // Slash commands: names Claude Code reports, the project's command files, and
   // descriptions for common built-ins (Claude Code only lists names).
@@ -883,15 +889,15 @@
     input.value = v.slice(0, mStart) + insert + after;
     const caret = mStart + insert.length;
     input.setSelectionRange(caret, caret);
-    picked.set(token, { kind: it.kind, path: it.path, line: it.line || 0, name: it.name || "" });
+    addPicked(token, { kind: it.kind, path: it.path, line: it.line || 0, name: it.name || "" });
     closePicker(); autosize(); update(); input.focus();
   }
   // The picked mentions whose @token is still in the text.
   function mentionsIn(text) {
     const out = [];
-    picked.forEach((m, token) => {
+    picked.forEach((list, token) => {
       const re = new RegExp("(^|\\s)" + token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s,.;:!?)])");
-      if (re.test(text)) out.push(m);
+      if (re.test(text)) out.push(...list);
     });
     return out;
   }
@@ -1039,10 +1045,26 @@
   // ---------- sending and the queue ----------
   const queue = [];              // messages typed while Claude works: { text, images, mentions, ctx }
   let stopped = false, turnOk = true;
-  function stop() { stopped = true; post({ op: "stop" }); }
+  // A send waiting for images to finish preparing: { timer, queued }.
+  let waiting = null;
+  function cancelWaiting() {
+    if (!waiting) return;
+    clearTimeout(waiting.timer); waiting = null;
+    setStatus(busy ? "Working" : "");
+  }
+  function stop() { cancelWaiting(); stopped = true; post({ op: "stop" }); }
   // Takes what's in the composer (text, images, picked mentions) and empties it.
-  function takeComposer() {
-    if (attached.some((a) => a.pending)) { setStatus("Preparing images"); setTimeout(() => { setStatus(busy ? "Working" : ""); send(); }, 300); return null; }
+  // While images are still preparing it tries again shortly; a message meant for
+  // the queue (Claude was busy) still goes to the queue then.
+  function takeComposer(queued) {
+    if (attached.some((a) => a.pending)) {
+      setStatus("Preparing images");
+      if (waiting) clearTimeout(waiting.timer);
+      const q = queued || (waiting && waiting.queued);
+      waiting = { queued: q, timer: setTimeout(() => { waiting = null; setStatus(busy ? "Working" : ""); send(q); }, 300) };
+      return null;
+    }
+    if (waiting) { clearTimeout(waiting.timer); waiting = null; }
     const text = input.value.trim();
     const images = attached.map(({ mediaType, data, thumb }) => ({ mediaType, data, thumb }));
     if (!text && !images.length) return null;
@@ -1065,11 +1087,14 @@
     setStatus("Starting");
     post({ op: "send", text, images, ctx: msg.ctx, mentions, mode: modeSel.value, model: modelSel.value, rev: REV, now: Date.now(), uuid });
   }
-  function send() {
-    if (busy && !input.value.trim() && !attached.length) { stop(); return; }
-    const msg = takeComposer();
+  // `queued` is set when a retry finishes a message that was typed while Claude
+  // worked: it joins the queue, and is held there if that turn was stopped or failed.
+  function send(queued) {
+    queued = queued === true;
+    if (!queued && busy && !input.value.trim() && !attached.length) { stop(); return; }
+    const msg = takeComposer(busy || queued);
     if (!msg) return;
-    if (busy) { queue.push(msg); renderQueue(); return; }
+    if (busy || queued) { queue.push(msg); renderQueue(); if (!busy) turnEnded(); return; }
     dispatch(msg);
   }
   // A turn finished: the next queued message goes, unless the person stopped it or it failed.
@@ -1096,7 +1121,7 @@
         if (input.value.trim() || attached.length) { note("Send or clear the message box first, then edit the queued message.", "warn"); return; }
         queue.splice(i, 1);
         input.value = q.text; attached.push(...q.images.map((im) => ({ pending: false, ...im })));
-        q.mentions.forEach((m) => picked.set(tokenOf(m), m));
+        q.mentions.forEach((m) => addPicked(tokenOf(m), m));
         renderImages(); renderQueue(); autosize(); update(); input.focus();
       };
       row.appendChild(t);
@@ -1156,7 +1181,7 @@
       row.onclick = () => {
         if (c.current) { showHistory(false); return; }
         if (busy) { if (!confirm("Stop Claude and switch chats?")) return; stop(); }
-        post({ op: "open_chat", id: c.id });
+        cancelWaiting(); post({ op: "open_chat", id: c.id });
       };
       histList.appendChild(row);
     });
@@ -1285,13 +1310,13 @@
         setTimeout(() => location.reload(), 1500);
         break;
       case "reset":
-        // Queued messages belonged to the chat that was open.
-        queue.length = 0; renderQueue();
+        // Queued messages, and a send waiting on images, belonged to the chat that was open.
+        cancelWaiting(); queue.length = 0; renderQueue();
         loadTranscript([]); setBusy(false);
         if (hist.hidden) input.focus();
         break;
       case "load":
-        queue.length = 0; renderQueue();
+        cancelWaiting(); queue.length = 0; renderQueue();
         loadTranscript(m.transcript); setBusy(false); showHistory(false);
         break;
       case "chats":
@@ -1347,7 +1372,7 @@
   input.addEventListener("focus", () => post({ op: "context" }));
   sendBtn.onclick = send;
   $("newBtn").onclick = () => {
-    if (!busy || confirm((queue.length ? "Queued messages will be dropped. " : "") + "Stop Claude and start a new chat?")) { showHistory(false); showMemory(false, true); post({ op: "new" }); }
+    if (!busy || confirm((queue.length ? "Queued messages will be dropped. " : "") + "Stop Claude and start a new chat?")) { cancelWaiting(); showHistory(false); showMemory(false, true); post({ op: "new" }); }
   };
   $("histBtn").onclick = () => showHistory(hist.hidden);
   $("memBtn").onclick = () => showMemory(mem.hidden);

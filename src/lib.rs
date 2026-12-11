@@ -171,6 +171,34 @@ fn save_chat(s: &Session, root: &str) {
     }
 }
 
+/// Ends a session that is being put away: takes in the output Claude has
+/// written since the last poll, kills the process and saves the chat. Nothing
+/// is posted; the page is about to show another chat.
+fn settle(s: &mut Session, root: &str) {
+    let Some(child) = s.child.take() else {
+        save_chat(s, root);
+        return;
+    };
+    if let Ok(chunk) = child.wait(0) {
+        s.buf.push_str(&chunk.stdout);
+    }
+    let _ = child.kill();
+    let mut events = vec![];
+    for line in protocol::take_lines(&mut s.buf) {
+        events.extend(s.parser.feed(&line));
+    }
+    s.parser.replies.clear();
+    events.extend(s.parser.drop_prompts());
+    if s.busy && !events.iter().any(|e| e["k"] == "done") {
+        events.push(json!({ "k": "error", "t": "Stopped." }));
+    }
+    s.busy = false;
+    for ev in events {
+        protocol::record(&mut s.transcript, ev, MAX_TRANSCRIPT);
+    }
+    save_chat(s, root);
+}
+
 /// Before 0.2.0 a project had one chat (`transcript:` and `session:` keys):
 /// it becomes the first chat in the history.
 fn migrate_legacy_chat(s: &mut Session, root: &str) {
@@ -415,10 +443,12 @@ impl ClaudeSurf {
         s
     }
 
-    /// Kills the process and forgets the open chat (it stays in history).
+    /// Kills the process and forgets the open chat (it stays in history). A
+    /// reply still streaming is saved first, with Claude's session id, so the
+    /// chat can be reopened and resumed.
     fn clear(&mut self, root: &str) -> &mut Session {
-        if let Some(c) = self.sessions.remove(root).and_then(|s| s.child) {
-            let _ = c.kill();
+        if let Some(mut s) = self.sessions.remove(root) {
+            settle(&mut s, root);
         }
         let s = self.sessions.entry(root.to_owned()).or_default();
         s.loaded = true;
