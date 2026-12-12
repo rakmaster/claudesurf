@@ -22,11 +22,14 @@ chat is a real multi-turn Claude Code session with your project as its working d
 - Modes:
   - **Chat**: read-only (`plan`)
   - **Edit**: may change files (`acceptEdits`)
+  - **Auto**: may change files and run commands without asking, but Claude Code checks each
+    action first and blocks risky ones (`auto`). Use it instead of Agent when Claude Code runs
+    as root (e.g. in WSL), where `bypassPermissions` is refused
   - **Agent**: may change files and run commands without asking (`bypassPermissions`)
   - **Ask**: Claude Code's own defaults; anything that needs approval is asked in the panel
 
-  Each panel starts in the last mode you picked other than Agent (Edit the first time).
-  Agent is never a default: you choose it in the panel, each time.
+  Each panel starts in the last mode you picked other than Auto and Agent (Edit the first time).
+  Auto and Agent are never a default: you choose them in the panel, each time.
 - Permission prompts in the panel: when Claude Code wants approval (in any mode, including
   commands that Agent mode still asks about), a card shows the tool and what it will do, with
   **Allow**, **Allow for this chat** (Claude Code's suggested rule, kept to the session),
