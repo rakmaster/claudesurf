@@ -688,7 +688,10 @@ impl ClaudeSurf {
             // The process ended (crash, kill, bad arguments): say why.
             if s.busy || code != 0 {
                 let tail = protocol::truncate(s.stderr.trim(), protocol::PREVIEW_CHARS);
-                let t = if tail.is_empty() { format!("Claude Code exited ({code}).") } else { format!("Claude Code exited ({code}):\n{tail}") };
+                let mut t = if tail.is_empty() { format!("Claude Code exited ({code}).") } else { format!("Claude Code exited ({code}):\n{tail}") };
+                if let Some(hint) = protocol::exit_hint(&s.cfg.0, &s.stderr) {
+                    t = format!("{t}\n\n{hint}");
+                }
                 events.push(json!({ "k": "error", "t": t }));
             }
             s.child = None;
