@@ -683,11 +683,16 @@
     if (ev.error) note(typeof ev.t === "string" ? ev.t : "The turn ended with an error.", "error");
     if (ev.denials && ev.denials.length) {
       const names = [...new Set(ev.denials)].join(", ");
-      // Auto first: it also works as root, where Agent can't start.
-      const next = modeSel.value === "auto" ? "bypassPermissions" : "auto";
-      const btn = el("button", null, next === "auto" ? "Switch to Auto mode" : "Switch to Agent mode");
-      btn.onclick = () => { modeSel.value = next; modeChanged(); btn.disabled = true; input.focus(); };
-      note(`Not allowed in this mode: ${names}.`, "warn", modeSel.value === "bypassPermissions" ? null : btn);
+      const mode = modeSel.value;
+      if (mode === "auto") {
+        // The safety check judged this risky: don't offer to turn the check off.
+        note(`Claude Code's safety check blocked: ${names}.`, "warn");
+      } else {
+        // Auto rather than Agent: it also works as root, where Agent can't start.
+        const btn = el("button", null, "Switch to Auto mode");
+        btn.onclick = () => { modeSel.value = "auto"; modeChanged(); btn.disabled = true; input.focus(); };
+        note(`Not allowed in this mode: ${names}.`, "warn", mode === "bypassPermissions" ? null : btn);
+      }
     }
     const parts = [];
     if (typeof ev.cost === "number") parts.push("$" + ev.cost.toFixed(ev.cost < 0.1 ? 4 : 2));
