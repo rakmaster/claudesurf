@@ -13,16 +13,26 @@ pub const PREVIEW_CHARS: usize = 2000;
 pub const MAX_SELECTION_CHARS: usize = 20_000;
 
 /// Permission modes the panel offers (Claude Code's `--permission-mode`).
-pub const MODES: [&str; 4] = ["plan", "acceptEdits", "bypassPermissions", "default"];
+/// `auto` runs files and commands without asking, but a classifier checks each
+/// action first and blocks risky ones; unlike `bypassPermissions` it also works
+/// when Claude Code runs as root (e.g. in WSL).
+pub const MODES: [&str; 5] = ["plan", "acceptEdits", "auto", "bypassPermissions", "default"];
 
 /// `mode` if Claude Code knows it, else `acceptEdits`.
 pub fn sanitize_mode(mode: &str) -> &str {
     MODES.iter().copied().find(|m| *m == mode).unwrap_or("acceptEdits")
 }
 
-/// Modes a panel session may start in. Agent (`bypassPermissions`) is not one:
-/// the person picks it in the panel each time, so nothing stored or configured
-/// can make Claude run commands without asking.
+/// Claude Code refuses `bypassPermissions` as root; the hint added to its exit message.
+pub fn exit_hint(mode: &str, stderr: &str) -> Option<&'static str> {
+    let s = stderr.to_ascii_lowercase();
+    (mode == "bypassPermissions" && (s.contains("root") || s.contains("sudo")))
+        .then_some("Agent mode can't run as root. Pick Auto mode instead: it runs commands without asking, after a safety check.")
+}
+
+/// Modes a panel session may start in. Agent (`bypassPermissions`) and Auto are
+/// not: the person picks them in the panel each time, so nothing stored or
+/// configured can make Claude run commands without asking.
 pub const START_MODES: [&str; 3] = ["plan", "acceptEdits", "default"];
 
 /// The mode a panel session starts in: the person's last non-Agent pick, else `acceptEdits`.
@@ -1233,7 +1243,23 @@ mod tests {
         assert_eq!(start_mode(Some("plan")), "plan");
         assert_eq!(start_mode(Some("default")), "default");
         assert_eq!(start_mode(Some("bypassPermissions")), "acceptEdits");
+        assert_eq!(start_mode(Some("auto")), "acceptEdits");
         assert_eq!(start_mode(Some("nonsense")), "acceptEdits");
+    }
+
+    #[test]
+    fn auto_mode_is_passed_to_claude() {
+        assert_eq!(sanitize_mode("auto"), "auto");
+        let a = claude_args("auto", "", None, "");
+        assert!(a.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+    }
+
+    #[test]
+    fn root_refusal_suggests_auto_mode() {
+        let err = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
+        assert!(exit_hint("bypassPermissions", err).is_some());
+        assert!(exit_hint("auto", err).is_none());
+        assert!(exit_hint("bypassPermissions", "network error").is_none());
     }
 
     #[test]

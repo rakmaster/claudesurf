@@ -1,7 +1,7 @@
 # OpenIDEA plugin: ClaudeSurf — a Claude chat panel in the style of Windsurf's.
 id = "rakmaster.claudesurf"
 name = "ClaudeSurf"
-version = "0.2.3"
+version = "0.2.4"
 description = "A Claude chat panel docked beside the editor, in the style of Windsurf's. It drives the Claude Code CLI you are already signed in to (no API key): streaming answers, file edits and tool calls shown inline, the active file and selection as context, and sessions that resume. Community plugin; not affiliated with Anthropic or Windsurf."
 authors = ["rakmaster"]
 homepage = "https://github.com/rakmaster/claudesurf"

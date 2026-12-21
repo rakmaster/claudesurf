@@ -306,9 +306,10 @@
           <path d="M1.8 12.2l4-4 3 3 2-2 3.4 3.4"/>
         </svg>
       </button>
-      <select id="mode" title="What Claude may do. Each panel starts in your last mode other than Agent; Agent is chosen here, each time.">
+      <select id="mode" title="What Claude may do. Each panel starts in your last mode other than Auto and Agent; those are chosen here, each time.">
         <option value="plan">Chat — read-only</option>
         <option value="acceptEdits">Edit — changes files</option>
+        <option value="auto">Auto — files &amp; commands, safety-checked</option>
         <option value="bypassPermissions">Agent — files &amp; commands</option>
         <option value="default">Ask — approve each action</option>
       </select>
@@ -682,9 +683,16 @@
     if (ev.error) note(typeof ev.t === "string" ? ev.t : "The turn ended with an error.", "error");
     if (ev.denials && ev.denials.length) {
       const names = [...new Set(ev.denials)].join(", ");
-      const btn = el("button", null, "Switch to Agent mode");
-      btn.onclick = () => { modeSel.value = "bypassPermissions"; modeChanged(); btn.disabled = true; input.focus(); };
-      note(`Not allowed in this mode: ${names}.`, "warn", modeSel.value === "bypassPermissions" ? null : btn);
+      const mode = modeSel.value;
+      if (mode === "auto") {
+        // The safety check judged this risky: don't offer to turn the check off.
+        note(`Claude Code's safety check blocked: ${names}.`, "warn");
+      } else {
+        // Auto rather than Agent: it also works as root, where Agent can't start.
+        const btn = el("button", null, "Switch to Auto mode");
+        btn.onclick = () => { modeSel.value = "auto"; modeChanged(); btn.disabled = true; input.focus(); };
+        note(`Not allowed in this mode: ${names}.`, "warn", mode === "bypassPermissions" ? null : btn);
+      }
     }
     const parts = [];
     if (typeof ev.cost === "number") parts.push("$" + ev.cost.toFixed(ev.cost < 0.1 ? 4 : 2));
@@ -1336,8 +1344,8 @@
       case "hello":
         root = m.root || "";
         log.innerHTML = ""; tools.clear(); prompts.clear(); current = null;
-        // The plugin never starts a panel in Agent mode.
-        modeSel.value = m.mode && m.mode !== "bypassPermissions" ? m.mode : "acceptEdits";
+        // The plugin never starts a panel in Agent or Auto mode.
+        modeSel.value = m.mode && m.mode !== "bypassPermissions" && m.mode !== "auto" ? m.mode : "acceptEdits";
         modeChanged();
         if (m.model) {
           if (![...modelSel.options].some((o) => o.value === m.model)) modelSel.add(new Option(m.model, m.model));
@@ -1438,7 +1446,7 @@
     if (e.key === "Enter") { const first = histList.querySelector(".chat"); if (first) first.click(); }
   });
   function modeChanged() {
-    const agent = modeSel.value === "bypassPermissions";
+    const agent = modeSel.value === "bypassPermissions" || modeSel.value === "auto";
     modeSel.classList.toggle("agent", agent);
   }
   modeSel.addEventListener("change", modeChanged);
